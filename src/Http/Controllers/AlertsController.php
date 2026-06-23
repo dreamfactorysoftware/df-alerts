@@ -45,6 +45,7 @@ class AlertsController extends Controller
             'channel_id'         => $r->channel_id,
             'severity'           => $r->severity,
             'rate_limit_seconds' => (int) ($r->rate_limit_seconds ?? 0),
+            'template_message'   => is_array($r->template) ? ($r->template['message'] ?? '') : '',
             'is_active'          => (bool) $r->is_active,
         ]);
         return response()->json(['resource' => $rows]);
@@ -59,6 +60,7 @@ class AlertsController extends Controller
             'channel_id'         => $d['channel_id'] ?? optional(AlertChannel::query()->orderBy('id')->first())->id,
             'severity'           => $d['severity'] ?? 'info',
             'rate_limit_seconds' => (int) ($d['rate_limit_seconds'] ?? 0),
+            'template'           => !empty($d['template_message']) ? ['message' => $d['template_message']] : null,
             'is_active'          => true,
         ]);
         return response()->json(['id' => $rule->id]);
@@ -74,6 +76,9 @@ class AlertsController extends Controller
         $rule->fill(array_intersect_key($d, array_flip([
             'name', 'event_pattern', 'channel_id', 'severity', 'rate_limit_seconds', 'is_active',
         ])));
+        if (array_key_exists('template_message', $d)) {
+            $rule->template = $d['template_message'] !== '' ? ['message' => $d['template_message']] : null;
+        }
         $rule->save();
         return response()->json(['id' => $rule->id]);
     }

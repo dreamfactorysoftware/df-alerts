@@ -15,13 +15,16 @@ use DreamFactory\Core\Events\UserCreatingEvent;
 use DreamFactory\Core\Events\UserDeletedEvent;
 use DreamFactory\Core\Models\Role;
 use DreamFactory\Core\Models\Service;
+use DreamFactory\Core\Utility\Session;
 use GuzzleHttp\Client;
 use Illuminate\Support\Facades\Log;
 
 /**
  * Subscribes to DF lifecycle events and dispatches alerts per matching rule.
- * Best-effort delivery — a slow/broken channel must never break the
- * originating API operation.
+ *
+ * Each handler builds a variable context (incl. the acting user) + a rich
+ * default message; dispatch() renders a per-rule custom template when set,
+ * else the default. Best-effort delivery.
  */
 class AlertEventHandler
 {
@@ -35,25 +38,6 @@ class AlertEventHandler
         $events->listen([UserDeletedEvent::class], static::class . '@onUserDeleted');
     }
 
-    public function onUserCreating(UserCreatingEvent $e): void
-    {
-        $u = $e->user ?? null;
-        $email = is_object($u) ? ($u->email ?? '?') : '?';
-        $name  = is_object($u) ? ($u->name ?? $u->first_name ?? $email) : '?';
-        $admin = (is_object($u) && ($u->is_sys_admin ?? false)) ? ' *(admin)*' : '';
-        $text = ":rotating_light: *df-alerts* — User *created*: `{$name}` <{$email}>{$admin}\n_at " . gmdate('Y-m-d H:i:s') . " UTC_";
-        $this->dispatch('system.user.created', $text, ['email' => $email]);
-    }
-
-    public function onUserDeleted(UserDeletedEvent $e): void
-    {
-        $u = $e->user ?? null;
-        $email = is_object($u) ? ($u->email ?? '?') : '?';
-        $name  = is_object($u) ? ($u->name ?? $email) : '?';
-        $text = ":bangbang: *df-alerts* — User *deleted*: `{$name}` <{$email}>\n_at " . gmdate('Y-m-d H:i:s') . " UTC_";
-        $this->dispatch('system.user.deleted', $text, ['email' => $email]);
-    }
-
     public function onRoleModified(RoleModifiedEvent $e): void
     {
         $role = $e->role ?? null;
@@ -61,13 +45,110 @@ class AlertEventHandler
         $name = is_object($role) ? ($role->name ?? $id) : '?';
         $active = is_object($role) ? (($role->is_active ?? null) ? 'active' : 'inactive') : '?';
         $created = $this->wasCreated($role);
-        $verb  = $created ? 'created' : 'modified';
         $event = $created ? 'system.role.created' : 'system.role.modified';
-        $access = $this->summarizeRoleAccess($role);
-        $text = ":rotating_light: *df-alerts* — Role *{$verb}*: `{$name}` (id {$id}) · {$active}\n"
-            . "*Access (" . count($access) . "):*\n" . (empty($access) ? '• _no service access_' : implode("\n", $access))
-            . "\n_at " . gmdate('Y-m-d H:i:s') . " UTC_";
-        $this->dispatch($event, $text, ['role_id' => $id, 'role_name' => $name, 'access' => $access]);
+        $lines = $this->summarizeRoleAccess($role);
+        $detail = 'Access (' . count($lines) . '): ' . (empty($lines) ? 'none' : implode('; ', array_map(fn($l) => ltrim($l, '• '), $lines)));
+        $ctx = $this->ctx($created ? 'Role created' : 'Role edited', "{$name} (id {$id})", $detail);
+        $default = ":rotating_light: *df-alerts* — Role *" . ($created ? 'created' : 'modified') . "*: `{$name}` (id {$id}) · {$active}\n"
+            . '*Access (' . count($lines) . "):*\n" . (empty($lines) ? '• _no service access_' : implode("\n", $lines))
+            . $this->footer($ctx);
+        $this->dispatch($event, $default, $ctx, ['role_id' => $id, 'role_name' => $name, 'access' => $lines]);
+    }
+
+    public function onRoleDeleted(RoleDeletedEvent $e): void
+    {
+        $role = $e->role ?? null;
+        $id   = is_object($role) ? ($role->id ?? '?') : '?';
+        $name = is_object($role) ? ($role->name ?? $id) : '?';
+        $ctx = $this->ctx('Role deleted', "{$name} (id {$id})", '');
+        $default = ":bangbang: *df-alerts* — Role *deleted*: `{$name}` (id {$id})" . $this->footer($ctx);
+        $this->dispatch('system.role.deleted', $default, $ctx, ['role_id' => $id, 'role_name' => $name]);
+    }
+
+    public function onServiceModified(ServiceModifiedEvent $e): void
+    {
+        $svc  = $e->service ?? null;
+        $name = is_object($svc) ? ($svc->name ?? '?') : '?';
+        $type = is_object($svc) ? ($svc->type ?? '') : '';
+        $created = $this->wasCreated($svc);
+        $event = $created ? 'system.service.created' : 'system.service.modified';
+        $ctx = $this->ctx($created ? 'Service created' : 'Service modified', $name, $type ? "type: {$type}" : '');
+        $default = ":rotating_light: *df-alerts* — Service *" . ($created ? 'created' : 'modified') . "*: `{$name}`" . ($type ? " ({$type})" : '') . $this->footer($ctx);
+        $this->dispatch($event, $default, $ctx, ['service' => $name]);
+    }
+
+    public function onServiceDeleted(ServiceDeletedEvent $e): void
+    {
+        $svc  = $e->service ?? null;
+        $name = is_object($svc) ? ($svc->name ?? '?') : '?';
+        $ctx = $this->ctx('Service deleted', $name, '');
+        $default = ":bangbang: *df-alerts* — Service *deleted*: `{$name}`" . $this->footer($ctx);
+        $this->dispatch('system.service.deleted', $default, $ctx, ['service' => $name]);
+    }
+
+    public function onUserCreating(UserCreatingEvent $e): void
+    {
+        $u = $e->user ?? null;
+        $email = is_object($u) ? ($u->email ?? '?') : '?';
+        $name  = is_object($u) ? ($u->name ?? $u->first_name ?? $email) : '?';
+        $admin = (is_object($u) && ($u->is_sys_admin ?? false)) ? ' *(admin)*' : '';
+        $ctx = $this->ctx('User created', $name, $email . trim($admin === '' ? '' : ' (admin)'));
+        $default = ":rotating_light: *df-alerts* — User *created*: `{$name}` <{$email}>{$admin}" . $this->footer($ctx);
+        $this->dispatch('system.user.created', $default, $ctx, ['email' => $email]);
+    }
+
+    public function onUserDeleted(UserDeletedEvent $e): void
+    {
+        $u = $e->user ?? null;
+        $email = is_object($u) ? ($u->email ?? '?') : '?';
+        $name  = is_object($u) ? ($u->name ?? $email) : '?';
+        $ctx = $this->ctx('User deleted', $name, $email);
+        $default = ":bangbang: *df-alerts* — User *deleted*: `{$name}` <{$email}>" . $this->footer($ctx);
+        $this->dispatch('system.user.deleted', $default, $ctx, ['email' => $email]);
+    }
+
+    // ---- helpers ----------------------------------------------------------
+
+    /** Build the shared template/context variables for an event. */
+    private function ctx(string $eventLabel, string $entity, string $detail): array
+    {
+        return [
+            'event'  => $eventLabel,
+            'entity' => $entity,
+            'detail' => $detail,
+            'actor'  => $this->actor(),
+            'time'   => gmdate('Y-m-d H:i:s') . ' UTC',
+        ];
+    }
+
+    private function footer(array $ctx): string
+    {
+        return "\n_by {$ctx['actor']} · {$ctx['time']}_";
+    }
+
+    /** Email of the user who triggered the change (best-effort). */
+    private function actor(): string
+    {
+        try {
+            $u = Session::user();
+            if ($u && !empty($u->email)) {
+                return $u->email;
+            }
+            $e = session('user.email');
+            if ($e) {
+                return $e;
+            }
+        } catch (\Throwable $ex) {
+        }
+        return 'system';
+    }
+
+    /** Replace {{var}} placeholders; unknown vars render empty. */
+    public static function renderTemplate(string $tpl, array $vars): string
+    {
+        return preg_replace_callback('/\{\{\s*(\w+)\s*\}\}/', function ($m) use ($vars) {
+            return isset($vars[$m[1]]) ? (string) $vars[$m[1]] : '';
+        }, $tpl);
     }
 
     /** RoleModified/ServiceModified fire on create too — detect a fresh insert. */
@@ -83,38 +164,8 @@ class AlertEventHandler
                 return abs($u->getTimestamp() - $c->getTimestamp()) <= 2;
             }
         } catch (\Throwable $e) {
-            // fall through
         }
         return false;
-    }
-
-    public function onRoleDeleted(RoleDeletedEvent $e): void
-    {
-        $role = $e->role ?? null;
-        $id   = is_object($role) ? ($role->id ?? '?') : '?';
-        $name = is_object($role) ? ($role->name ?? $id) : '?';
-        $text = ":bangbang: *df-alerts* — Role *deleted*: `{$name}` (id {$id})\n_at " . gmdate('Y-m-d H:i:s') . " UTC_";
-        $this->dispatch('system.role.deleted', $text, ['role_id' => $id, 'role_name' => $name]);
-    }
-
-    public function onServiceModified(ServiceModifiedEvent $e): void
-    {
-        $svc  = $e->service ?? null;
-        $name = is_object($svc) ? ($svc->name ?? '?') : '?';
-        $type = is_object($svc) ? ($svc->type ?? '') : '';
-        $created = $this->wasCreated($svc);
-        $verb  = $created ? 'created' : 'modified';
-        $event = $created ? 'system.service.created' : 'system.service.modified';
-        $text = ":rotating_light: *df-alerts* — Service *{$verb}*: `{$name}`" . ($type ? " ({$type})" : '') . "\n_at " . gmdate('Y-m-d H:i:s') . " UTC_";
-        $this->dispatch($event, $text, ['service' => $name]);
-    }
-
-    public function onServiceDeleted(ServiceDeletedEvent $e): void
-    {
-        $svc  = $e->service ?? null;
-        $name = is_object($svc) ? ($svc->name ?? '?') : '?';
-        $text = ":bangbang: *df-alerts* — Service *deleted*: `{$name}`\n_at " . gmdate('Y-m-d H:i:s') . " UTC_";
-        $this->dispatch('system.service.deleted', $text, ['service' => $name]);
     }
 
     /**
@@ -126,7 +177,6 @@ class AlertEventHandler
         $lines = [];
         try {
             $id = is_object($role) ? ($role->id ?? null) : null;
-            // Fresh query so access saved during this request is reflected.
             $fresh = $id ? Role::with('role_service_access_by_role_id')->find($id) : null;
             if ($fresh) {
                 $accesses = $fresh->getRelation('role_service_access_by_role_id');
@@ -143,12 +193,11 @@ class AlertEventHandler
                 $lines[] = '• ' . (implode(', ', $verbs) ?: 'NONE') . ' → `' . $svc . '/' . $comp . '`';
             }
         } catch (\Throwable $ex) {
-            // relation unavailable — fall back to no detail
         }
         return array_values(array_unique($lines));
     }
 
-    protected function dispatch(string $event, string $text, array $meta = []): void
+    protected function dispatch(string $event, string $defaultText, array $ctx = [], array $meta = []): void
     {
         if (!config('alerts.enabled', true)) {
             return;
@@ -159,8 +208,6 @@ class AlertEventHandler
             ->filter(fn($r) => self::matches((string) $r->event_pattern, $event));
 
         foreach ($rules as $rule) {
-            // Rate limit: skip if this rule already delivered the same event
-            // within its window (0 = no limit). Logged as 'throttled'.
             $window = (int) ($rule->rate_limit_seconds ?? 0);
             if ($window > 0) {
                 $recent = AlertLog::where('rule_id', $rule->id)
@@ -169,16 +216,7 @@ class AlertEventHandler
                     ->where('created_at', '>=', now()->subSeconds($window))
                     ->exists();
                 if ($recent) {
-                    try {
-                        AlertLog::create([
-                            'rule_id'      => $rule->id,
-                            'channel_id'   => $rule->channel_id,
-                            'event_name'   => $event,
-                            'payload_sent' => json_encode(['text' => $text] + $meta),
-                            'status'       => 'throttled',
-                        ]);
-                    } catch (\Throwable $ex) {
-                    }
+                    $this->record($rule->id, $rule->channel_id, $event, $defaultText, $meta, 'throttled', null, null);
                     continue;
                 }
             }
@@ -187,10 +225,16 @@ class AlertEventHandler
             $url     = $channel ? ($channel->config['url'] ?? null) : config('alerts.webhook_url');
             $active  = $channel ? (bool) $channel->is_active : true;
 
+            // Per-rule custom template, else the rich default.
+            $tplArr = is_array($rule->template) ? $rule->template : [];
+            $tpl    = $tplArr['message'] ?? null;
+            $text   = ($tpl !== null && $tpl !== '')
+                ? self::renderTemplate($tpl, $ctx + ['severity' => (string) $rule->severity])
+                : $defaultText;
+
             $status = 'skipped';
             $code   = null;
             $error  = null;
-
             if ($active && !empty($url)) {
                 try {
                     $resp   = (new Client(['timeout' => 5]))->post($url, ['json' => ['text' => $text]]);
@@ -202,20 +246,23 @@ class AlertEventHandler
                     Log::warning('[df-alerts] delivery failed: ' . $ex->getMessage());
                 }
             }
+            $this->record($rule->id, $channel?->id, $event, $text, $meta, $status, $code, $error);
+        }
+    }
 
-            try {
-                AlertLog::create([
-                    'rule_id'       => $rule->id,
-                    'channel_id'    => $channel?->id,
-                    'event_name'    => $event,
-                    'payload_sent'  => json_encode(['text' => $text] + $meta),
-                    'status'        => $status,
-                    'response_code' => $code,
-                    'error_message' => $error,
-                ]);
-            } catch (\Throwable $ex) {
-                // best-effort
-            }
+    private function record($ruleId, $channelId, string $event, string $text, array $meta, string $status, $code, $error): void
+    {
+        try {
+            AlertLog::create([
+                'rule_id'       => $ruleId,
+                'channel_id'    => $channelId,
+                'event_name'    => $event,
+                'payload_sent'  => json_encode(['text' => $text] + $meta),
+                'status'        => $status,
+                'response_code' => $code,
+                'error_message' => $error,
+            ]);
+        } catch (\Throwable $ex) {
         }
     }
 
