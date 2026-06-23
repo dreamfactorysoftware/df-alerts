@@ -11,6 +11,8 @@ use DreamFactory\Core\Events\RoleDeletedEvent;
 use DreamFactory\Core\Events\RoleModifiedEvent;
 use DreamFactory\Core\Events\ServiceDeletedEvent;
 use DreamFactory\Core\Events\ServiceModifiedEvent;
+use DreamFactory\Core\Events\UserCreatingEvent;
+use DreamFactory\Core\Events\UserDeletedEvent;
 use DreamFactory\Core\Models\Role;
 use DreamFactory\Core\Models\Service;
 use GuzzleHttp\Client;
@@ -29,6 +31,27 @@ class AlertEventHandler
         $events->listen([RoleDeletedEvent::class], static::class . '@onRoleDeleted');
         $events->listen([ServiceModifiedEvent::class], static::class . '@onServiceModified');
         $events->listen([ServiceDeletedEvent::class], static::class . '@onServiceDeleted');
+        $events->listen([UserCreatingEvent::class], static::class . '@onUserCreating');
+        $events->listen([UserDeletedEvent::class], static::class . '@onUserDeleted');
+    }
+
+    public function onUserCreating(UserCreatingEvent $e): void
+    {
+        $u = $e->user ?? null;
+        $email = is_object($u) ? ($u->email ?? '?') : '?';
+        $name  = is_object($u) ? ($u->name ?? $u->first_name ?? $email) : '?';
+        $admin = (is_object($u) && ($u->is_sys_admin ?? false)) ? ' *(admin)*' : '';
+        $text = ":rotating_light: *df-alerts* — User *created*: `{$name}` <{$email}>{$admin}\n_at " . gmdate('Y-m-d H:i:s') . " UTC_";
+        $this->dispatch('system.user.created', $text, ['email' => $email]);
+    }
+
+    public function onUserDeleted(UserDeletedEvent $e): void
+    {
+        $u = $e->user ?? null;
+        $email = is_object($u) ? ($u->email ?? '?') : '?';
+        $name  = is_object($u) ? ($u->name ?? $email) : '?';
+        $text = ":bangbang: *df-alerts* — User *deleted*: `{$name}` <{$email}>\n_at " . gmdate('Y-m-d H:i:s') . " UTC_";
+        $this->dispatch('system.user.deleted', $text, ['email' => $email]);
     }
 
     public function onRoleModified(RoleModifiedEvent $e): void

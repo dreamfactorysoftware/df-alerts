@@ -91,6 +91,9 @@ class AlertsController extends Controller
             ['label' => 'Service — edited',     'pattern' => 'system.service.modified'],
             ['label' => 'Service — deleted',    'pattern' => 'system.service.deleted'],
             ['label' => 'Service — any change', 'pattern' => 'system.service.*'],
+            ['label' => 'User — created',       'pattern' => 'system.user.created'],
+            ['label' => 'User — deleted',       'pattern' => 'system.user.deleted'],
+            ['label' => 'User — any change',    'pattern' => 'system.user.*'],
         ]]);
     }
 
