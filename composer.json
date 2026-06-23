@@ -1,0 +1,21 @@
+{
+    "name": "dreamfactory/df-alerts",
+    "description": "Configurable real-time alerting for DreamFactory: subscribe to DF events, route notifications to Slack/webhook/etc.",
+    "license": "proprietary",
+    "type": "library",
+    "require": {
+        "php": ">=8.2"
+    },
+    "autoload": {
+        "psr-4": {
+            "DreamFactory\\Core\\Alerts\\": "src/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "DreamFactory\\Core\\Alerts\\ServiceProvider"
+            ]
+        }
+    }
+}
