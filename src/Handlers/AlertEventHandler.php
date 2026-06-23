@@ -6,6 +6,7 @@ use DreamFactory\Core\Alerts\Models\AlertChannel;
 use DreamFactory\Core\Alerts\Models\AlertLog;
 use DreamFactory\Core\Alerts\Models\AlertRule;
 use DreamFactory\Core\Alerts\Support\Defaults;
+use DreamFactory\Core\Alerts\Support\DiffStash;
 use DreamFactory\Core\Enums\VerbsMask;
 use DreamFactory\Core\Events\RoleDeletedEvent;
 use DreamFactory\Core\Events\RoleModifiedEvent;
@@ -46,13 +47,18 @@ class AlertEventHandler
         $active = is_object($role) ? (($role->is_active ?? null) ? 'active' : 'inactive') : '?';
         $created = $this->wasCreated($role);
         $event = $created ? 'system.role.created' : 'system.role.modified';
+        $changes = $created ? [] : $this->formatDiff(DiffStash::get(Role::class, is_object($role) ? $role->id : null));
         $lines = $this->summarizeRoleAccess($role);
-        $detail = 'Access (' . count($lines) . '): ' . (empty($lines) ? 'none' : implode('; ', array_map(fn($l) => ltrim($l, '• '), $lines)));
+        $detail = $this->joinDetail([
+            $changes ? 'Changed: ' . $this->inline($changes) : '',
+            'Access (' . count($lines) . '): ' . (empty($lines) ? 'none' : $this->inline($lines)),
+        ]);
         $ctx = $this->ctx($created ? 'Role created' : 'Role edited', "{$name} (id {$id})", $detail);
         $default = ":rotating_light: *df-alerts* — Role *" . ($created ? 'created' : 'modified') . "*: `{$name}` (id {$id}) · {$active}\n"
+            . ($changes ? "*Changed:*\n" . implode("\n", $changes) . "\n" : '')
             . '*Access (' . count($lines) . "):*\n" . (empty($lines) ? '• _no service access_' : implode("\n", $lines))
             . $this->footer($ctx);
-        $this->dispatch($event, $default, $ctx, ['role_id' => $id, 'role_name' => $name, 'access' => $lines]);
+        $this->dispatch($event, $default, $ctx, ['role_id' => $id, 'role_name' => $name, 'access' => $lines, 'changes' => $changes]);
     }
 
     public function onRoleDeleted(RoleDeletedEvent $e): void
@@ -72,9 +78,13 @@ class AlertEventHandler
         $type = is_object($svc) ? ($svc->type ?? '') : '';
         $created = $this->wasCreated($svc);
         $event = $created ? 'system.service.created' : 'system.service.modified';
-        $ctx = $this->ctx($created ? 'Service created' : 'Service modified', $name, $type ? "type: {$type}" : '');
-        $default = ":rotating_light: *df-alerts* — Service *" . ($created ? 'created' : 'modified') . "*: `{$name}`" . ($type ? " ({$type})" : '') . $this->footer($ctx);
-        $this->dispatch($event, $default, $ctx, ['service' => $name]);
+        $changes = $created ? [] : $this->formatDiff(DiffStash::get(Service::class, is_object($svc) ? $svc->id : null));
+        $detail = $this->joinDetail([$type ? "type: {$type}" : '', $changes ? 'Changed: ' . $this->inline($changes) : '']);
+        $ctx = $this->ctx($created ? 'Service created' : 'Service modified', $name, $detail);
+        $default = ":rotating_light: *df-alerts* — Service *" . ($created ? 'created' : 'modified') . "*: `{$name}`" . ($type ? " ({$type})" : '')
+            . ($changes ? "\n*Changed:*\n" . implode("\n", $changes) : '')
+            . $this->footer($ctx);
+        $this->dispatch($event, $default, $ctx, ['service' => $name, 'changes' => $changes]);
     }
 
     public function onServiceDeleted(ServiceDeletedEvent $e): void
@@ -124,6 +134,47 @@ class AlertEventHandler
     private function footer(array $ctx): string
     {
         return "\n_by {$ctx['actor']} · {$ctx['time']}_";
+    }
+
+    /** "• field: `old` → `new`" lines, masking secret-looking fields. */
+    private function formatDiff(array $diff): array
+    {
+        $out = [];
+        foreach ($diff as $field => $v) {
+            if (preg_match('/password|secret|token|api_key|private_key|salt/i', $field)) {
+                $out[] = "• {$field}: _changed_";
+                continue;
+            }
+            $out[] = "• {$field}: `" . $this->scalar($v['old']) . "` → `" . $this->scalar($v['new']) . "`";
+        }
+        return $out;
+    }
+
+    private function scalar($v): string
+    {
+        if (is_null($v)) {
+            return '∅';
+        }
+        if (is_bool($v)) {
+            return $v ? 'true' : 'false';
+        }
+        if (is_array($v)) {
+            $s = json_encode($v);
+            return strlen($s) > 50 ? substr($s, 0, 50) . '…' : $s;
+        }
+        $s = (string) $v;
+        return strlen($s) > 80 ? substr($s, 0, 80) . '…' : $s;
+    }
+
+    /** Collapse "• " bullet lines into one inline string for {{detail}}. */
+    private function inline(array $lines): string
+    {
+        return implode('; ', array_map(fn($l) => ltrim($l, '• '), $lines));
+    }
+
+    private function joinDetail(array $parts): string
+    {
+        return implode(' | ', array_values(array_filter($parts, fn($p) => $p !== '')));
     }
 
     /** Email of the user who triggered the change (best-effort). */

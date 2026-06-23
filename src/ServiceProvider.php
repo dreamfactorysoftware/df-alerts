@@ -45,6 +45,10 @@ class ServiceProvider extends BaseServiceProvider
     {
         $this->loadMigrationsFrom(__DIR__ . '/../database/migrations');
         Event::subscribe(new AlertEventHandler());
+
+        // Capture old->new field diffs before save so alerts can report them.
+        \DreamFactory\Core\Models\Role::updating(fn($m) => \DreamFactory\Core\Alerts\Support\DiffStash::capture($m));
+        \DreamFactory\Core\Models\Service::updating(fn($m) => \DreamFactory\Core\Alerts\Support\DiffStash::capture($m));
     }
 
     private function registerInternalRoutes(): void
