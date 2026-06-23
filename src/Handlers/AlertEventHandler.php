@@ -159,6 +159,30 @@ class AlertEventHandler
             ->filter(fn($r) => self::matches((string) $r->event_pattern, $event));
 
         foreach ($rules as $rule) {
+            // Rate limit: skip if this rule already delivered the same event
+            // within its window (0 = no limit). Logged as 'throttled'.
+            $window = (int) ($rule->rate_limit_seconds ?? 0);
+            if ($window > 0) {
+                $recent = AlertLog::where('rule_id', $rule->id)
+                    ->where('event_name', $event)
+                    ->where('status', 'sent')
+                    ->where('created_at', '>=', now()->subSeconds($window))
+                    ->exists();
+                if ($recent) {
+                    try {
+                        AlertLog::create([
+                            'rule_id'      => $rule->id,
+                            'channel_id'   => $rule->channel_id,
+                            'event_name'   => $event,
+                            'payload_sent' => json_encode(['text' => $text] + $meta),
+                            'status'       => 'throttled',
+                        ]);
+                    } catch (\Throwable $ex) {
+                    }
+                    continue;
+                }
+            }
+
             $channel = $rule->channel_id ? AlertChannel::find($rule->channel_id) : null;
             $url     = $channel ? ($channel->config['url'] ?? null) : config('alerts.webhook_url');
             $active  = $channel ? (bool) $channel->is_active : true;

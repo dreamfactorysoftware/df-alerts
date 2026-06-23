@@ -58,6 +58,7 @@ class ServiceProvider extends BaseServiceProvider
             Route::put('_internal/alerts/rules/{id}', [AlertsController::class, 'updateRule']);
             Route::delete('_internal/alerts/rules/{id}', [AlertsController::class, 'deleteRule']);
             Route::post('_internal/alerts/channels', [AlertsController::class, 'storeChannel']);
+            Route::post('_internal/alerts/channels/{id}/test', [AlertsController::class, 'testChannel']);
         });
     }
 }

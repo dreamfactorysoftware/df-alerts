@@ -6,17 +6,18 @@ use DreamFactory\Core\Alerts\Models\AlertChannel;
 use DreamFactory\Core\Alerts\Models\AlertLog;
 use DreamFactory\Core\Alerts\Models\AlertRule;
 use DreamFactory\Core\Alerts\Support\Defaults;
+use GuzzleHttp\Client;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 
 /**
- * Read + create endpoints backing the Alerts admin UI.
+ * Read + manage endpoints backing the Alerts admin UI.
  */
 class AlertsController extends Controller
 {
     public function log()
     {
-        return response()->json(['resource' => AlertLog::orderBy('id', 'desc')->limit(50)->get()]);
+        return response()->json(['resource' => AlertLog::orderBy('id', 'desc')->limit(100)->get()]);
     }
 
     public function channels()
@@ -37,13 +38,14 @@ class AlertsController extends Controller
         Defaults::ensure();
         $channels = AlertChannel::pluck('name', 'id');
         $rows = AlertRule::orderBy('id')->get()->map(fn($r) => [
-            'id'            => $r->id,
-            'name'          => $r->name,
-            'event_pattern' => $r->event_pattern,
-            'channel'       => $channels[$r->channel_id] ?? '—',
-            'channel_id'    => $r->channel_id,
-            'severity'      => $r->severity,
-            'is_active'     => (bool) $r->is_active,
+            'id'                 => $r->id,
+            'name'               => $r->name,
+            'event_pattern'      => $r->event_pattern,
+            'channel'            => $channels[$r->channel_id] ?? '—',
+            'channel_id'         => $r->channel_id,
+            'severity'           => $r->severity,
+            'rate_limit_seconds' => (int) ($r->rate_limit_seconds ?? 0),
+            'is_active'          => (bool) $r->is_active,
         ]);
         return response()->json(['resource' => $rows]);
     }
@@ -52,11 +54,12 @@ class AlertsController extends Controller
     {
         $d = $request->json()->all();
         $rule = AlertRule::create([
-            'name'          => $d['name'] ?? 'New rule',
-            'event_pattern' => $d['event_pattern'] ?? 'system.*',
-            'channel_id'    => $d['channel_id'] ?? optional(AlertChannel::query()->orderBy('id')->first())->id,
-            'severity'      => $d['severity'] ?? 'info',
-            'is_active'     => true,
+            'name'               => $d['name'] ?? 'New rule',
+            'event_pattern'      => $d['event_pattern'] ?? 'system.*',
+            'channel_id'         => $d['channel_id'] ?? optional(AlertChannel::query()->orderBy('id')->first())->id,
+            'severity'           => $d['severity'] ?? 'info',
+            'rate_limit_seconds' => (int) ($d['rate_limit_seconds'] ?? 0),
+            'is_active'          => true,
         ]);
         return response()->json(['id' => $rule->id]);
     }
@@ -68,7 +71,9 @@ class AlertsController extends Controller
             return response()->json(['error' => 'not found'], 404);
         }
         $d = $request->json()->all();
-        $rule->fill(array_intersect_key($d, array_flip(['name', 'event_pattern', 'channel_id', 'severity', 'is_active'])));
+        $rule->fill(array_intersect_key($d, array_flip([
+            'name', 'event_pattern', 'channel_id', 'severity', 'rate_limit_seconds', 'is_active',
+        ])));
         $rule->save();
         return response()->json(['id' => $rule->id]);
     }
@@ -77,6 +82,28 @@ class AlertsController extends Controller
     {
         AlertRule::where('id', $id)->delete();
         return response()->json(['success' => true]);
+    }
+
+    /** Send a test alert to one channel so admins can verify delivery. */
+    public function testChannel(Request $request, $id)
+    {
+        $ch = AlertChannel::find($id);
+        if (!$ch) {
+            return response()->json(['error' => 'not found'], 404);
+        }
+        $url = $ch->config['url'] ?? null;
+        if (!$url) {
+            return response()->json(['status' => 'failed', 'message' => 'channel has no webhook URL']);
+        }
+        try {
+            $resp = (new Client(['timeout' => 5]))->post($url, ['json' => [
+                'text' => ":white_check_mark: *df-alerts* test alert — channel `{$ch->name}` is working.",
+            ]]);
+            $code = $resp->getStatusCode();
+            return response()->json(['status' => $code < 300 ? 'sent' : 'failed', 'code' => $code]);
+        } catch (\Throwable $e) {
+            return response()->json(['status' => 'failed', 'message' => $e->getMessage()]);
+        }
     }
 
     /** Friendly catalog of the events df-alerts actually emits (for the UI picker). */
