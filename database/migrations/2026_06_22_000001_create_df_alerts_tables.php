@@ -22,7 +22,8 @@ return new class extends Migration {
             Schema::create('alert_rules', function (Blueprint $t) {
                 $t->id();
                 $t->string('name');
-                $t->string('description')->nullable();
+                // Free-form human/LLM-authored rule description — overflows varchar(255).
+                $t->text('description')->nullable();
                 $t->string('event_pattern');              // wildcards, e.g. system.role.*
                 $t->json('conditions')->nullable();
                 $t->unsignedBigInteger('channel_id')->nullable();
