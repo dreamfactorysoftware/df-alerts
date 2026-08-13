@@ -29,6 +29,16 @@ use Illuminate\Support\Facades\Log;
  */
 class AlertEventHandler
 {
+    /**
+     * Public entry point for other packages to fire an alert directly (no DF
+     * lifecycle event required). df-agents uses this for agent access requests
+     * and agent actions. Best-effort, like every dispatch.
+     */
+    public static function fire(string $event, string $message, array $context = [], array $meta = []): void
+    {
+        (new static())->dispatch($event, $message, $context, $meta);
+    }
+
     public function subscribe($events): void
     {
         $events->listen([RoleModifiedEvent::class], static::class . '@onRoleModified');

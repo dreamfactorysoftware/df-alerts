@@ -26,6 +26,7 @@ class Defaults
                 $channelId = optional(AlertChannel::query()->orderBy('id')->first())->id;
                 AlertRule::create(['name' => 'Role changes',    'event_pattern' => 'system.role.*',    'channel_id' => $channelId, 'severity' => 'warning', 'rate_limit_seconds' => 0, 'is_active' => true]);
                 AlertRule::create(['name' => 'Service changes', 'event_pattern' => 'system.service.*', 'channel_id' => $channelId, 'severity' => 'info',    'rate_limit_seconds' => 0, 'is_active' => true]);
+                AlertRule::create(['name' => 'Agent activity',  'event_pattern' => 'system.agent.*',   'channel_id' => $channelId, 'severity' => 'warning', 'rate_limit_seconds' => 0, 'is_active' => true]);
             }
         } catch (\Throwable $e) {
             // best-effort seed
