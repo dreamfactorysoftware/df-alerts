@@ -11,6 +11,11 @@
             "DreamFactory\\Core\\Alerts\\": "src/"
         }
     },
+    "autoload-dev": {
+        "psr-4": {
+            "DreamFactory\\Core\\Alerts\\Tests\\": "tests/"
+        }
+    },
     "extra": {
         "laravel": {
             "providers": [

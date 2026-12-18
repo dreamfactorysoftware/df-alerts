@@ -4,6 +4,7 @@ namespace DreamFactory\Core\Alerts;
 
 use DreamFactory\Core\Alerts\Handlers\AlertEventHandler;
 use DreamFactory\Core\Alerts\Http\Controllers\AlertsController;
+use DreamFactory\Core\Alerts\Http\Middleware\RequireSysAdmin;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider as BaseServiceProvider;
@@ -53,7 +54,8 @@ class ServiceProvider extends BaseServiceProvider
 
     private function registerInternalRoutes(): void
     {
-        Route::middleware('df.auth_check')->group(function () {
+        // System administrators only, like the admin UI screens these routes serve.
+        Route::middleware(['df.auth_check', RequireSysAdmin::class])->group(function () {
             Route::get('_internal/alerts/log', [AlertsController::class, 'log']);
             Route::get('_internal/alerts/channels', [AlertsController::class, 'channels']);
             Route::get('_internal/alerts/rules', [AlertsController::class, 'rules']);
