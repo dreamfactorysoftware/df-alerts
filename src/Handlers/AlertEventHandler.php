@@ -5,6 +5,7 @@ namespace DreamFactory\Core\Alerts\Handlers;
 use DreamFactory\Core\Alerts\Models\AlertChannel;
 use DreamFactory\Core\Alerts\Models\AlertLog;
 use DreamFactory\Core\Alerts\Models\AlertRule;
+use DreamFactory\Core\Alerts\Support\ChannelWebhook;
 use DreamFactory\Core\Alerts\Support\Defaults;
 use DreamFactory\Core\Alerts\Support\DiffStash;
 use DreamFactory\Core\Enums\VerbsMask;
@@ -17,7 +18,6 @@ use DreamFactory\Core\Events\UserDeletedEvent;
 use DreamFactory\Core\Models\Role;
 use DreamFactory\Core\Models\Service;
 use DreamFactory\Core\Utility\Session;
-use GuzzleHttp\Client;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -298,7 +298,7 @@ class AlertEventHandler
             $error  = null;
             if ($active && !empty($url)) {
                 try {
-                    $resp   = (new Client(['timeout' => 5]))->post($url, ['json' => ['text' => $text]]);
+                    $resp   = ChannelWebhook::post($url, ['text' => $text]);
                     $code   = $resp->getStatusCode();
                     $status = $code < 300 ? 'sent' : 'failed';
                 } catch (\Throwable $ex) {
