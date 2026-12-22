@@ -5,8 +5,10 @@ namespace DreamFactory\Core\Alerts\Http\Controllers;
 use DreamFactory\Core\Alerts\Models\AlertChannel;
 use DreamFactory\Core\Alerts\Models\AlertLog;
 use DreamFactory\Core\Alerts\Models\AlertRule;
+use DreamFactory\Core\Alerts\Support\ChannelWebhook;
 use DreamFactory\Core\Alerts\Support\Defaults;
-use GuzzleHttp\Client;
+use DreamFactory\Core\Exceptions\BadRequestException;
+use DreamFactory\Core\Utility\ResponseFactory;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 
@@ -101,9 +103,9 @@ class AlertsController extends Controller
             return response()->json(['status' => 'failed', 'message' => 'channel has no webhook URL']);
         }
         try {
-            $resp = (new Client(['timeout' => 5]))->post($url, ['json' => [
+            $resp = ChannelWebhook::post($url, [
                 'text' => ":white_check_mark: *df-alerts* test alert — channel `{$ch->name}` is working.",
-            ]]);
+            ]);
             $code = $resp->getStatusCode();
             return response()->json(['status' => $code < 300 ? 'sent' : 'failed', 'code' => $code]);
         } catch (\Throwable $e) {
@@ -132,18 +134,23 @@ class AlertsController extends Controller
     public function storeChannel(Request $request)
     {
         $d = $request->json()->all();
+        $url = $d['url'] ?? null;
+        $url = is_string($url) ? trim($url) : $url;
+        if ($url !== null && $url !== '' && ($refused = ChannelWebhook::rejection($url))) {
+            return ResponseFactory::sendException(new BadRequestException($refused));
+        }
         $channel = AlertChannel::create([
             'name'      => $d['name'] ?? 'New channel',
             'type'      => $d['type'] ?? 'webhook',
-            'config'    => ['url' => $d['url'] ?? null],
+            'config'    => ['url' => $url],
             'is_active' => true,
         ]);
         return response()->json(['id' => $channel->id]);
     }
 
-    private static function mask(?string $url): string
+    private static function mask(mixed $url): string
     {
-        if (!$url) {
+        if (!is_string($url) || !$url) {
             return 'not configured';
         }
         return preg_replace('#/services/.*$#', '/services/•••', $url);
