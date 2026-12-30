@@ -6,6 +6,7 @@ use Closure;
 use DreamFactory\Core\Exceptions\ForbiddenException;
 use DreamFactory\Core\Exceptions\RestException;
 use DreamFactory\Core\Exceptions\UnauthorizedException;
+use DreamFactory\Core\Utility\AccessStatusCodes;
 use DreamFactory\Core\Utility\ResponseFactory;
 use DreamFactory\Core\Utility\Session;
 use Illuminate\Http\Request;
@@ -39,7 +40,9 @@ class RequireSysAdmin
             return new UnauthorizedException(Session::get('token_expired_msg'));
         }
         if (Session::getBool('token_blacklisted')) {
-            return new ForbiddenException(Session::get('token_blacklisted_msg'));
+            $e = new ForbiddenException(Session::get('token_blacklisted_msg'));
+
+            return class_exists(AccessStatusCodes::class) ? AccessStatusCodes::refused($e) : $e;
         }
         if (Session::getBool('token_invalid')) {
             return new UnauthorizedException(Session::get('token_invalid_msg'));

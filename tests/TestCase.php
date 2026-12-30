@@ -23,7 +23,7 @@ use Psr\Log\NullLogger;
  *
  * bootHarness() builds a fresh container per test: config (df-alerts defaults plus the df remote URL
  * settings), a session store holding the given session values, a request, a JSON response factory
- * and a null logger. With $database, an in-memory SQLite database with the df-alerts tables is
+ * and a null logger. With $database, a database with the df-alerts tables (SQLite in memory) is
  * added. Facades and helpers (config(), session(), response()) resolve against it.
  */
 abstract class TestCase extends BaseTestCase
@@ -58,7 +58,7 @@ abstract class TestCase extends BaseTestCase
 
         if ($database) {
             $capsule = new Capsule($app);
-            $capsule->addConnection(['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '']);
+            $capsule->addConnection(self::testConnection());
             $capsule->setEventDispatcher($app['events']);
             $capsule->setAsGlobal();
             $capsule->bootEloquent();
@@ -78,10 +78,28 @@ abstract class TestCase extends BaseTestCase
         $this->app = $app;
 
         if ($database) {
+            foreach ($app['db.schema']->getTableListing(null, false) as $table) {
+                if ($table !== 'sqlite_sequence') {
+                    $app['db.schema']->drop($table);
+                }
+            }
             foreach (glob(dirname(__DIR__) . '/database/migrations/*.php') as $file) {
                 (require $file)->up();
             }
         }
+    }
+
+    /**
+     * SQLite in memory, or the empty database described in DF_ALERTS_TEST_DB as JSON, for example
+     * {"driver":"mysql","host":"db","database":"alerts_test","username":"root","password":"..."}.
+     * Its tables are dropped before every test.
+     */
+    private static function testConnection(): array
+    {
+        $given = json_decode((string) getenv('DF_ALERTS_TEST_DB'), true);
+
+        return is_array($given) ? $given + ['prefix' => '', 'charset' => 'utf8']
+            : ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => ''];
     }
 
     protected function tearDown(): void
