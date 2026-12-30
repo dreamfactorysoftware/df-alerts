@@ -79,7 +79,7 @@ class AlertsControllerTest extends TestCase
 
         $response = (new AlertsController())->testChannel(self::json('POST', "/_internal/alerts/channels/{$channel->id}/test", []), $channel->id);
 
-        $this->assertSame(['status' => 'failed', 'message' => ChannelWebhook::NOT_PUBLIC], json_decode($response->getContent(), true));
+        $this->assertSame(['status' => 'failed', 'message' => ChannelWebhook::NOT_PUBLIC], array_diff_key(json_decode($response->getContent(), true), ['channel' => 1]));
     }
 
     public function testStoredUrlThatIsNotAStringIsReportedAsNotAUrl(): void
@@ -92,7 +92,7 @@ class AlertsControllerTest extends TestCase
         $this->assertSame('not configured', $listed[0]['target']);
 
         $tested = $controller->testChannel(self::json('POST', "/_internal/alerts/channels/{$channel->id}/test", []), $channel->id);
-        $this->assertSame(['status' => 'failed', 'message' => ChannelWebhook::NOT_A_URL], json_decode($tested->getContent(), true));
+        $this->assertSame(['status' => 'failed', 'message' => ChannelWebhook::NOT_A_URL], array_diff_key(json_decode($tested->getContent(), true), ['channel' => 1]));
 
         AlertEventHandler::fire('system.agent.check', 'marker');
         $log = AlertLog::where('rule_id', $rule->id)->sole();

@@ -32,6 +32,12 @@ class ChannelWebhook
     const NOT_PUBLIC = 'The channel URL host resolves to a private or reserved address. '
         . 'An operator can allow it by adding the host to DF_OUTBOUND_ALLOWED_HOSTS.';
 
+    /** Seconds a receiver has to answer. */
+    const TIMEOUT = 5;
+
+    /** Guzzle handler for deliveries, null for the default one (tests set it). */
+    public static mixed $handler = null;
+
     /** Reason the URL may not be used for a channel, or null when it may. */
     public static function rejection(mixed $url): ?string
     {
@@ -48,7 +54,8 @@ class ChannelWebhook
     {
         $options = static::requestOptions($url);
 
-        return (new Client(['timeout' => 5]))->post(trim($url), $options + ['json' => $payload]);
+        return (new Client(['timeout' => self::TIMEOUT] + (static::$handler ? ['handler' => static::$handler] : [])))
+            ->post(trim($url), $options + ['json' => $payload]);
     }
 
     /**

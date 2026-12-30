@@ -5,9 +5,15 @@ namespace DreamFactory\Core\Alerts\Handlers;
 use DreamFactory\Core\Alerts\Models\AlertChannel;
 use DreamFactory\Core\Alerts\Models\AlertLog;
 use DreamFactory\Core\Alerts\Models\AlertRule;
-use DreamFactory\Core\Alerts\Support\ChannelWebhook;
+use DreamFactory\Core\Alerts\Support\Clock;
 use DreamFactory\Core\Alerts\Support\Defaults;
+use DreamFactory\Core\Alerts\Support\Delivery;
 use DreamFactory\Core\Alerts\Support\DiffStash;
+use DreamFactory\Core\Alerts\Support\Links;
+use DreamFactory\Core\Alerts\Support\Message;
+use DreamFactory\Core\Alerts\Support\Next;
+use DreamFactory\Core\Alerts\Support\Place;
+use DreamFactory\Core\Alerts\Support\Told;
 use DreamFactory\Core\Enums\VerbsMask;
 use DreamFactory\Core\Events\RoleDeletedEvent;
 use DreamFactory\Core\Events\RoleModifiedEvent;
@@ -18,6 +24,8 @@ use DreamFactory\Core\Events\UserDeletedEvent;
 use DreamFactory\Core\Models\Role;
 use DreamFactory\Core\Models\Service;
 use DreamFactory\Core\Utility\Session;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -49,7 +57,23 @@ class AlertEventHandler
         $events->listen([UserDeletedEvent::class], static::class . '@onUserDeleted');
     }
 
+    /** Told once the whole change is stored: the access of a role is saved after the role itself. */
     public function onRoleModified(RoleModifiedEvent $e): void
+    {
+        $tell = fn () => $this->tellRoleModified($e);
+        try {
+            if (DB::transactionLevel() > 0) {
+                DB::afterCommit($tell);
+
+                return;
+            }
+        } catch (\RuntimeException $ex) {
+            // A connection that does not follow its transactions.
+        }
+        $tell();
+    }
+
+    private function tellRoleModified(RoleModifiedEvent $e): void
     {
         $role = $e->role ?? null;
         $id   = is_object($role) ? ($role->id ?? '?') : '?';
@@ -68,7 +92,15 @@ class AlertEventHandler
             . ($changes ? "*Changed:*\n" . implode("\n", $changes) . "\n" : '')
             . '*Access (' . count($lines) . "):*\n" . (empty($lines) ? '• _no service access_' : implode("\n", $lines))
             . $this->footer($ctx);
-        $this->dispatch($event, $default, $ctx, ['role_id' => $id, 'role_name' => $name, 'access' => $lines, 'changes' => $changes]);
+        if (is_numeric($id) && $link = Links::make()?->role((int) $id)) {
+            $ctx['link'] = $link;
+            $default .= "\n$link";
+        }
+        $this->dispatch($event, $default, $ctx, ['role_id' => $id, 'role_name' => $name, 'access' => $lines, 'changes' => $changes], [
+            "The role \"$name\" was " . ($created ? 'created' : 'changed') . ($active === 'inactive' ? '. It is switched off' : ''),
+            ...($changes ? ['Changed:', ...$changes] : []),
+            ...($lines ? ['It may use:', ...$lines] : ['It may use nothing.']),
+        ]);
     }
 
     public function onRoleDeleted(RoleDeletedEvent $e): void
@@ -78,7 +110,8 @@ class AlertEventHandler
         $name = is_object($role) ? ($role->name ?? $id) : '?';
         $ctx = $this->ctx('Role deleted', "{$name} (id {$id})", '');
         $default = ":bangbang: *df-alerts* — Role *deleted*: `{$name}` (id {$id})" . $this->footer($ctx);
-        $this->dispatch('system.role.deleted', $default, $ctx, ['role_id' => $id, 'role_name' => $name]);
+        $ctx['link'] = (string) Links::make()?->changes();
+        $this->dispatch('system.role.deleted', $default, $ctx, ['role_id' => $id, 'role_name' => $name], ["The role \"$name\" was deleted"]);
     }
 
     public function onServiceModified(ServiceModifiedEvent $e): void
@@ -94,7 +127,18 @@ class AlertEventHandler
         $default = ":rotating_light: *df-alerts* — Service *" . ($created ? 'created' : 'modified') . "*: `{$name}`" . ($type ? " ({$type})" : '')
             . ($changes ? "\n*Changed:*\n" . implode("\n", $changes) : '')
             . $this->footer($ctx);
-        $this->dispatch($event, $default, $ctx, ['service' => $name, 'changes' => $changes]);
+        $id = is_object($svc) ? (int) ($svc->id ?? 0) : 0;
+        if ($id && $link = Links::make()?->api($id, (string) $name, (string) $type)) {
+            $ctx['link'] = $link;
+            $default .= "\n$link";
+        }
+        $label = $this->labelOf($svc);
+        $ctx['label'] = $label ?: $name;
+        $this->dispatch($event, $default, $ctx, ['service' => $name, 'changes' => $changes], [
+            "The API \"{$ctx['label']}\" was " . ($created ? 'created' : 'changed'),
+            ...($label ? ["Name in the address: $name"] : []),
+            ...($changes ? ['Changed:', ...$changes] : []),
+        ]);
     }
 
     public function onServiceDeleted(ServiceDeletedEvent $e): void
@@ -103,7 +147,13 @@ class AlertEventHandler
         $name = is_object($svc) ? ($svc->name ?? '?') : '?';
         $ctx = $this->ctx('Service deleted', $name, '');
         $default = ":bangbang: *df-alerts* — Service *deleted*: `{$name}`" . $this->footer($ctx);
-        $this->dispatch('system.service.deleted', $default, $ctx, ['service' => $name]);
+        $label = $this->labelOf($svc);
+        $ctx['label'] = $label ?: $name;
+        $ctx['link'] = (string) Links::make()?->changes();
+        $this->dispatch('system.service.deleted', $default, $ctx, ['service' => $name], [
+            "The API \"{$ctx['label']}\" was deleted",
+            ...($label ? ["Name in the address: $name"] : []),
+        ]);
     }
 
     public function onUserCreating(UserCreatingEvent $e): void
@@ -114,7 +164,11 @@ class AlertEventHandler
         $admin = (is_object($u) && ($u->is_sys_admin ?? false)) ? ' *(admin)*' : '';
         $ctx = $this->ctx('User created', $name, $email . trim($admin === '' ? '' : ' (admin)'));
         $default = ":rotating_light: *df-alerts* — User *created*: `{$name}` <{$email}>{$admin}" . $this->footer($ctx);
-        $this->dispatch('system.user.created', $default, $ctx, ['email' => $email]);
+        $isAdmin = $admin !== '';
+        $ctx['link'] = (string) Links::make()?->people($isAdmin);
+        $this->dispatch('system.user.created', $default, $ctx, ['email' => $email], [
+            ($isAdmin ? 'The administrator' : 'The user') . " \"$name\" was created", "E-mail: $email",
+        ]);
     }
 
     public function onUserDeleted(UserDeletedEvent $e): void
@@ -124,7 +178,11 @@ class AlertEventHandler
         $name  = is_object($u) ? ($u->name ?? $email) : '?';
         $ctx = $this->ctx('User deleted', $name, $email);
         $default = ":bangbang: *df-alerts* — User *deleted*: `{$name}` <{$email}>" . $this->footer($ctx);
-        $this->dispatch('system.user.deleted', $default, $ctx, ['email' => $email]);
+        $ctx['link'] = (string) Links::make()?->changes();
+        $this->dispatch('system.user.deleted', $default, $ctx, ['email' => $email], [
+            ((is_object($u) && ($u->is_sys_admin ?? false)) ? 'The administrator' : 'The user') . " \"$name\" was deleted",
+            "E-mail: $email",
+        ]);
     }
 
     // ---- helpers ----------------------------------------------------------
@@ -143,7 +201,50 @@ class AlertEventHandler
 
     private function footer(array $ctx): string
     {
-        return "\n_by {$ctx['actor']} · {$ctx['time']}_";
+        return "\n_by {$ctx['actor']} · " . Clock::NOW . '_';
+    }
+
+    /** What the interface calls an API, when that is another word than its name. */
+    private function labelOf($service): string
+    {
+        $label = is_object($service) ? trim((string) ($service->label ?? '')) : '';
+
+        return strcasecmp($label, (string) ($service->name ?? '')) === 0 ? '' : $label;
+    }
+
+    /**
+     * The message for one rule. Channels without markup get the plain words with who did it, when and the link.
+     *
+     * @param string[] $plain title and lines; empty when another package wrote the text
+     */
+    private function messageFor(AlertRule $rule, string $event, string $text, array $ctx, array $plain): array
+    {
+        $now = Carbon::now()->getTimestamp();
+        $clock = Clock::of($rule->channel_id ? AlertChannel::find($rule->channel_id) : null);
+        $ctx += ['label' => $ctx['entity'] ?? '', 'link' => '', 'next' => Next::afterEvent($event)];
+        $ctx['local_time'] = $clock->at($now);
+        $ctx['instance'] = (string) Place::name();
+        $text = str_replace(Clock::NOW, $clock->at($now, true), $text);
+        $severity = (string) $rule->severity;
+        $isAgent = !$plain && str_starts_with($event, 'system.agent.');
+        if (!$plain && !$isAgent) {
+            return [Message::marked(trim(($ctx['event'] ?? '') . ': ' . ($ctx['entity'] ?? '')), $text, $severity), $ctx];
+        }
+        if ($isAgent) {
+            $ctx['link'] = $ctx['link'] ?: (string) Links::make()?->agents();
+            $said = Message::marked('', $text, $severity)->plain;
+            $plain = explode("\n", preg_replace('/^df-\w+ — /', '', $said) ?? $said);
+        }
+        $title = array_shift($plain);
+        $lines = array_map(fn ($line) => str_replace('`', '', $line), $plain);
+        $actor = $ctx['actor'] ?? '';
+        $lines[] = ($actor === '' || $actor === 'system' ? 'At ' : "By $actor at ") . $ctx['local_time'];
+        if ($ctx['link'] !== '') {
+            $lines[] = $ctx['link'];
+        }
+        $lines[] = $ctx['next'];
+
+        return [Message::marked($title, $text, $severity, implode("\n", [$title, ...$lines])), $ctx];
     }
 
     /** "• field: `old` → `new`" lines, masking secret-looking fields. */
@@ -151,7 +252,7 @@ class AlertEventHandler
     {
         $out = [];
         foreach ($diff as $field => $v) {
-            if (preg_match('/password|secret|token|api_key|private_key|salt/i', $field)) {
+            if (preg_match('/password|secret|token|api_key|private_key|salt|credential|dsn|^config$/i', $field)) {
                 $out[] = "• {$field}: _changed_";
                 continue;
             }
@@ -258,7 +359,7 @@ class AlertEventHandler
         return array_values(array_unique($lines));
     }
 
-    protected function dispatch(string $event, string $defaultText, array $ctx = [], array $meta = []): void
+    protected function dispatch(string $event, string $defaultText, array $ctx = [], array $meta = [], array $plain = []): void
     {
         if (!config('alerts.enabled', true)) {
             return;
@@ -268,47 +369,140 @@ class AlertEventHandler
         $rules = AlertRule::where('is_active', true)->get()
             ->filter(fn($r) => self::matches((string) $r->event_pattern, $event));
 
-        foreach ($rules as $rule) {
-            $window = (int) ($rule->rate_limit_seconds ?? 0);
-            if ($window > 0) {
-                $recent = AlertLog::where('rule_id', $rule->id)
-                    ->where('event_name', $event)
-                    ->where('status', 'sent')
-                    ->where('created_at', '>=', now()->subSeconds($window))
-                    ->exists();
-                if ($recent) {
-                    $this->record($rule->id, $rule->channel_id, $event, $defaultText, $meta, 'throttled', null, null);
-                    continue;
-                }
-            }
-
-            $channel = $rule->channel_id ? AlertChannel::find($rule->channel_id) : null;
-            $url     = $channel ? ($channel->config['url'] ?? null) : config('alerts.webhook_url');
-            $active  = $channel ? (bool) $channel->is_active : true;
-
-            // Per-rule custom template, else the rich default.
-            $tplArr = is_array($rule->template) ? $rule->template : [];
-            $tpl    = $tplArr['message'] ?? null;
-            $text   = ($tpl !== null && $tpl !== '')
-                ? self::renderTemplate($tpl, $ctx + ['severity' => (string) $rule->severity])
-                : $defaultText;
-
-            $status = 'skipped';
-            $code   = null;
-            $error  = null;
-            if ($active && !empty($url)) {
-                try {
-                    $resp   = ChannelWebhook::post($url, ['text' => $text]);
-                    $code   = $resp->getStatusCode();
-                    $status = $code < 300 ? 'sent' : 'failed';
-                } catch (\Throwable $ex) {
-                    $status = 'failed';
-                    $error  = $ex->getMessage();
-                    Log::warning('[df-alerts] delivery failed: ' . $ex->getMessage());
-                }
-            }
-            $this->record($rule->id, $channel?->id, $event, $text, $meta, $status, $code, $error);
+        $told = new Told();
+        // One finding: the event itself.
+        $findings = [['subject' => $event, 'fired' => 0, 'seen' => 0]];
+        foreach (Told::inOrder($rules) as $rule) {
+            $this->deliver($rule, $event, $findings, fn () => $this->messageFor(
+                $rule,
+                $event,
+                $defaultText,
+                $ctx,
+                $plain
+            ), $meta, $told);
         }
+    }
+
+    /**
+     * Sends what one rule found to its channel and records it. An address that
+     * another rule has told the same is left out (see Told); the log then names
+     * that rule.
+     *
+     * @param array    $findings what happened, see Told
+     * @param \Closure $write    the message about some of the findings, and the variables for the rule's own
+     *                           template, which replaces the text: fn (array $findings): array{Message, array}
+     * @param array    $meta     recorded with the message in the alert log
+     * @return string sent, failed, skipped (no address or switched off), throttled, or told when others said it all
+     */
+    public function deliver(AlertRule $rule, string $event, array $findings, \Closure $write, array $meta, Told $told): string
+    {
+        $compose = function (array $findings) use ($rule, $write): Message {
+            [$message, $ctx] = $write($findings);
+            $template = is_array($rule->template) ? $rule->template['message'] ?? null : null;
+            if ($template === null || $template === '') {
+                return $message;
+            }
+
+            return Message::marked($message->title, self::renderTemplate(
+                $template,
+                $ctx + ['severity' => (string) $rule->severity]
+            ), (string) $rule->severity);
+        };
+
+        $window = (int) ($rule->rate_limit_seconds ?? 0);
+        if ($window > 0) {
+            $recent = AlertLog::where('rule_id', $rule->id)
+                ->where('event_name', $event)
+                ->where('status', 'sent')
+                ->where('created_at', '>=', now()->subSeconds($window))
+                ->exists();
+            if ($recent) {
+                $this->record($rule->id, $rule->channel_id, $event, $write($findings)[0]->text, $meta, 'throttled', null, null);
+
+                return 'throttled';
+            }
+        }
+
+        $channel = $rule->channel_id ? AlertChannel::find($rule->channel_id) : null;
+        $type    = $channel ? (string) $channel->type : 'webhook';
+        $config  = $channel ? ($channel->config ?? []) : ['url' => config('alerts.webhook_url')];
+        $active  = $channel ? (bool) $channel->is_active : true;
+        if (!$active || !Delivery::hasAddress($type, $config)) {
+            $this->record($rule->id, $channel?->id, $event, $compose($findings)->text,
+                $meta + ['skipped' => Delivery::hasAddress($type, $config) ? AlertLog::CHANNEL_OFF : AlertLog::NOBODY], 'skipped', null, null);
+
+            return 'skipped';
+        }
+
+        $rank = Told::rank($rule->severity);
+        $addresses = Told::addresses($type, $config);
+        [$left, $by] = $told->untold(array_keys($addresses), $event, $findings, $rank);
+        // Recipients who miss the same get one message.
+        $parts = [];
+        foreach (array_filter($left) as $address => $missing) {
+            $parts[serialize(array_column($missing, 'subject'))][$address] = $missing;
+        }
+
+        $results = $texts = [];
+        foreach ($parts as $part) {
+            $to = array_keys($part);
+            $missing = reset($part);
+            $message = $compose($missing);
+            $texts[count($missing)] ??= $message->text;
+            $result = $told->failure($event, $type, $to, $config);
+            if ($result === null) {
+                $result = Delivery::send($type, $type === 'email'
+                    ? ['recipients' => array_map(fn ($a) => $addresses[$a]['recipients'][0], $to)] + $config
+                    : $config, $message);
+                $result->arrived
+                    ? $told->note($to, $event, $missing, (int) $rule->id, $rank)
+                    : $told->noteFailure($event, $type, $to, $config, $result);
+            }
+            $results[] = $result;
+        }
+
+        $note = null;
+        // What this rule told itself, in a run that was cut short, needs no word.
+        $by = array_values(array_diff($by, [(int) $rule->id]));
+        if (!$results && !$by) {
+            return 'told';
+        }
+        if ($by) {
+            $meta['with_rule_ids'] = $by;
+            $note = $this->toldWith($by, (bool) $results);
+        }
+        if (!$results) {
+            $this->record($rule->id, $channel?->id, $event, $compose($findings)->text, $meta, 'sent', null, $note);
+
+            return 'told';
+        }
+
+        $result = Delivery::together($results);
+        if ($channel) {
+            $result->noteOn($channel);
+        }
+        if (!$result->arrived) {
+            Log::warning('[df-alerts] delivery failed: ' . $result->error);
+        }
+        $status = $result->arrived ? 'sent' : 'failed';
+        krsort($texts);
+        $error = trim("$result->error $note") ?: null;
+        $this->record($rule->id, $channel?->id, $event, reset($texts), $meta, $status, $result->code, $error);
+
+        return $status;
+    }
+
+    /** "In the message of the rule "Key changes"." */
+    private function toldWith(array $ids, bool $partly): string
+    {
+        $names = AlertRule::whereIn('id', $ids)->orderBy('id')->pluck('name')
+            ->map(fn ($name) => '"' . mb_strimwidth((string) $name, 0, 80, '…') . '"')->all();
+        if (!$names) {
+            return ($partly ? 'Partly in' : 'In') . ' the message of another rule.';
+        }
+
+        return ($partly ? 'Partly in' : 'In') . ' the message of the rule' . (count($names) === 1 ? ' ' : 's ')
+            . implode(', ', $names) . '.';
     }
 
     private function record($ruleId, $channelId, string $event, string $text, array $meta, string $status, $code, $error): void

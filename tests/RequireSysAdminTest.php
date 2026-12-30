@@ -84,7 +84,7 @@ class RequireSysAdminTest extends TestCase
             $router->getRoutes()->getRoutes(),
             fn($route) => str_starts_with($route->uri(), '_internal/alerts')
         );
-        $this->assertCount(9, $routes);
+        $this->assertCount(13, $routes);
         foreach ($routes as $route) {
             $this->assertSame(
                 ['df.auth_check', RequireSysAdmin::class],
